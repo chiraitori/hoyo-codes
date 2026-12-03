@@ -8,7 +8,7 @@ from typing import Any
 
 import mwparserfromhell
 from bs4 import BeautifulSoup
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def sanitize_code(code: str) -> str:
@@ -265,19 +265,20 @@ def parse_zzz_fandom(data: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 class Bonus(BaseModel):
-    exchange_code: str
+    exchange_code: str = ""
 
 
 class ExchangeGroup(BaseModel):
-    bonuses: list[Bonus]
+    bonuses: list[Bonus] = Field(default_factory=list)
 
 
 class Module(BaseModel):
-    exchange_group: ExchangeGroup | None
+    exchange_group: ExchangeGroup | None = None
 
 
 def parse_hoyolab(data: dict[str, Any]) -> list[tuple[str, str]]:
-    modules = [Module(**module) for module in data["data"]["modules"]]
+    modules_raw = (data.get("data") or {}).get("modules") or []
+    modules = [Module(**module) for module in modules_raw if isinstance(module, dict)]
     codes: list[tuple[str, str]] = []
 
     for module in modules:

@@ -1,32 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Final
 
 import aiohttp
-import genshin
 import orjson
 from loguru import logger
-from prisma import Prisma, enums
-from prisma.errors import ClientAlreadyRegisteredError
-from prisma.models import RedeemCode
+from pymongo.errors import DuplicateKeyError
 
-from ..codes.status_verifier import verify_code_status
+from ..codes.status_verifier import supports_web_verification, verify_code_status
 from ..config import settings
+from ..database import CodeStatus, Database, Game
+from ..repository import RedeemCodeRepository
 from ..utils import get_cookies, send_alert, send_new_codes
 from . import parsers
 from .sources import CODE_URLS, CodeSource
 
-GPY_GAME_TO_DB_GAME: Final[dict[genshin.Game, enums.Game]] = {
-    genshin.Game.GENSHIN: enums.Game.genshin,
-    genshin.Game.HONKAI: enums.Game.honkai3rd,
-    genshin.Game.STARRAIL: enums.Game.hkrpg,
-    genshin.Game.ZZZ: enums.Game.nap,
-    genshin.Game.TOT: enums.Game.tot,
-}
-DB_GAME_TO_GPY_GAME: Final[dict[enums.Game, genshin.Game]] = {
-    v: k for k, v in GPY_GAME_TO_DB_GAME.items()
-}
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
 PROXY_URL = settings.proxy_url
 
@@ -38,33 +26,37 @@ async def fetch_content(session: aiohttp.ClientSession, url: str) -> str:
         return await resp.text()
 
 
-async def save_codes(codes: list[tuple[str, str]], game: genshin.Game) -> list[str]:
+async def save_codes(codes: list[tuple[str, str]], game: Game) -> list[str]:
     new_codes: list[str] = []
-    enum_game = GPY_GAME_TO_DB_GAME[game]
-    cookies = await get_cookies(enum_game)
-    if cookies is None:
-        logger.warning(f"No cookies found for {enum_game!r}, skipping code verification")
+    needs_web_verify = supports_web_verification(game)
+    cookies = await get_cookies(game) if needs_web_verify else None
+
+    if needs_web_verify and cookies is None:
+        logger.warning(f"No cookies found for {game.value!r}, skipping code verification")
         return []
 
-    for code_tuple in codes:
-        code, rewards = code_tuple
-
-        existing_row = await RedeemCode.prisma().find_first(where={"code": code, "game": enum_game})
+    for code, rewards in codes:
+        existing_row = await RedeemCodeRepository.find_first(code, game)
         if existing_row is not None:
-            if not existing_row.rewards:
-                await RedeemCode.prisma().update(
-                    where={"id": existing_row.id}, data={"rewards": rewards}
-                )
-                logger.info(f"Updated rewards for code {code_tuple} for {game}")
+            if not existing_row.rewards and rewards:
+                await RedeemCodeRepository.update_by_id(existing_row.id, rewards=rewards)
+                logger.info(f"Updated rewards for code {(code, rewards)} for {game.value!r}")
             continue
 
         status, redeemed = await verify_code_status(cookies, code, game)
-        await RedeemCode.prisma().create(
-            data={"code": code, "game": enum_game, "status": status, "rewards": rewards}
-        )
-        if status is enums.CodeStatus.OK:
+        try:
+            await RedeemCodeRepository.create(
+                code=code,
+                game=game,
+                status=status,
+                rewards=rewards,
+            )
+        except DuplicateKeyError:
+            continue
+
+        if status is CodeStatus.OK:
             new_codes.append(code)
-        logger.info(f"Saved code {code_tuple} for {game} with status {status}")
+        logger.info(f"Saved code {(code, rewards)} for {game.value!r} with status {status}")
 
         if redeemed:
             await asyncio.sleep(10)
@@ -73,7 +65,7 @@ async def save_codes(codes: list[tuple[str, str]], game: genshin.Game) -> list[s
 
 
 async def fetch_codes_task(  # ruff: ignore[too-many-branches]
-    session: aiohttp.ClientSession, url: str, source: CodeSource, game: genshin.Game
+    session: aiohttp.ClientSession, url: str, source: CodeSource, game: Game
 ) -> list[tuple[str, str]] | None:
     try:
         content = await fetch_content(session, url)
@@ -108,12 +100,14 @@ async def fetch_codes_task(  # ruff: ignore[too-many-branches]
         if codes is not None:
             return [(parsers.sanitize_code(code), rewards) for code, rewards in codes]
     except Exception:
-        logger.exception(f"Failed to parse codes from {source!r} for {game!r}")
+        logger.exception(f"Failed to parse codes from {source!r} for {game.value!r}")
         return None
 
+    return None
 
-async def fetch_codes() -> dict[genshin.Game, list[tuple[str, str]]]:
-    result: dict[genshin.Game, list[tuple[str, str]]] = {}
+
+async def fetch_codes() -> dict[Game, list[tuple[str, str]]]:
+    result: dict[Game, list[tuple[str, str]]] = {}
     headers = {"User-Agent": USER_AGENT}
 
     async with aiohttp.ClientSession(headers=headers, proxy=settings.proxy_url) as session:
@@ -131,15 +125,17 @@ async def fetch_codes() -> dict[genshin.Game, list[tuple[str, str]]]:
                     CodeSource.HSR_FANDOM,
                     CodeSource.ZZZ_FANDOM,
                 }:
-                    msg = f"No codes found from {source!r} for {game!r}, the parser may be outdated"
+                    msg = (
+                        f"No codes found from {source!r} for {game.value!r}, "
+                        "the parser may be outdated"
+                    )
                     logger.warning(msg)
                     await send_alert(msg)
                     continue
 
                 game_codes.extend(codes)
 
-            game_codes = list(set(game_codes))
-            result[game] = game_codes
+            result[game] = list(set(game_codes))
 
     return result
 
@@ -147,58 +143,54 @@ async def fetch_codes() -> dict[genshin.Game, list[tuple[str, str]]]:
 async def update_codes() -> None:
     logger.info("Update codes task started")
 
-    db: Prisma | None = None
+    opened_connection = Database.database is None
+    await Database.ensure_connected()
+
     try:
-        db = Prisma()
-        await db.connect()
-        logger.info("Connected to database")
-    except ClientAlreadyRegisteredError:
-        pass
-
-    logger.info("Fetching codes")
-    game_codes = await fetch_codes()
-    for game, codes in game_codes.items():
-        new_codes = await save_codes(codes, game)
-        await send_new_codes(new_codes, game=game)
-
-    if db is not None:
-        await db.disconnect()
-
-    logger.info("Done")
+        logger.info("Fetching codes")
+        game_codes = await fetch_codes()
+        for game, codes in game_codes.items():
+            new_codes = await save_codes(codes, game)
+            await send_new_codes(new_codes, game=game)
+    finally:
+        if opened_connection:
+            await Database.disconnect()
+        logger.info("Done")
 
 
 async def check_codes() -> None:
     logger.info("Check codes task started")
 
-    db: Prisma | None = None
-    try:
-        db = Prisma()
-        await db.connect()
-        logger.info("Connected to database")
-    except ClientAlreadyRegisteredError:
-        pass
-
-    codes = await RedeemCode.prisma().find_many(where={"status": enums.CodeStatus.OK})
+    opened_connection = Database.database is None
+    await Database.ensure_connected()
 
     try:
+        expired_count = await RedeemCodeRepository.expire_past_due_codes()
+        if expired_count > 0:
+            logger.info(f"Marked {expired_count} past-due timed code(s) as NOT_OK")
+
+        codes = await RedeemCodeRepository.find_many(status=CodeStatus.OK)
         for code in codes:
-            cookies = await get_cookies(code.game)
-            if cookies is None:
-                logger.warning(f"No cookies found for {code.game!r}, skipping code verification")
+            if not supports_web_verification(code.game):
                 continue
 
-            logger.info(f"Checking status of code {code.code!r}, game {code.game!r}")
+            cookies = await get_cookies(code.game)
+            if cookies is None:
+                logger.warning(
+                    f"No cookies found for {code.game.value!r}, skipping code verification"
+                )
+                continue
 
-            status, redeemed = await verify_code_status(
-                cookies, code.code, DB_GAME_TO_GPY_GAME[code.game]
-            )
+            logger.info(f"Checking status of code {code.code!r}, game {code.game.value!r}")
+
+            status, redeemed = await verify_code_status(cookies, code.code, code.game)
             if status != code.status:
-                await RedeemCode.prisma().update(where={"id": code.id}, data={"status": status})
+                await RedeemCodeRepository.update_by_id(code.id, status=status)
                 logger.info(f"Updated status of code {code.code} to {status}")
 
             if redeemed:
                 await asyncio.sleep(10)
     finally:
-        if db is not None:
-            await db.disconnect()
+        if opened_connection:
+            await Database.disconnect()
         logger.info("Done")

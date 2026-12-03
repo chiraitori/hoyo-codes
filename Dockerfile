@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Build stage
-FROM ghcr.io/astral-sh/uv:0.6-python3.12-bookworm-slim AS builder
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -27,10 +27,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Runtime stage
 FROM python:3.12-slim-bookworm
 
-# Install curl for health checks and libatomic1 for Prisma/Node.js
+# Install curl for health checks
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -49,5 +48,4 @@ EXPOSE $PORT
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:${PORT}/health || exit 1
 
-# Startup script: generate prisma client, push schema, then run app
-CMD ["sh", "-c", "prisma generate && prisma db push --skip-generate && python run.py"]
+CMD ["python", "run.py"]

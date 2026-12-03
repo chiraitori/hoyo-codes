@@ -1,13 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Final
 
 import genshin
 from loguru import logger
-from prisma.enums import CodeStatus, Game
-from prisma.models import RedeemCode
 
+from api.database import CodeStatus, Game
+from api.repository import RedeemCodeRepository
 from api.utils import get_game_uids, set_cookies
+
+GAME_TO_GENSHIN_GAME: Final[dict[Game, genshin.Game]] = {
+    Game.genshin: genshin.Game.GENSHIN,
+    Game.honkai3rd: genshin.Game.HONKAI,
+    Game.hkrpg: genshin.Game.STARRAIL,
+    Game.nap: genshin.Game.ZZZ,
+    Game.tot: genshin.Game.TOT,
+}
+
+# Games whose codes are redeemed in-game only or unsupported by genshin.py web redemption.
+IN_GAME_ONLY_GAMES: Final[frozenset[Game]] = frozenset({Game.hyg, Game.honkai3rd, Game.tot})
+
+
+def supports_web_verification(game: Game) -> bool:
+    return game in GAME_TO_GENSHIN_GAME and game not in IN_GAME_ONLY_GAMES
 
 
 async def same_family_code_exists(code: str, game: Game) -> bool:
@@ -15,31 +31,42 @@ async def same_family_code_exists(code: str, game: Game) -> bool:
         return False
 
     prefix = code[:5]  # ZZZXX
-    # XX needs to be numbers
     if len(prefix) != 5 or not prefix[3:].isdigit():
         return False
 
-    existing_codes = await RedeemCode.prisma().find_many(
-        where={"game": game, "code": {"startswith": prefix, "not": code}, "status": CodeStatus.OK}
+    existing_codes = await RedeemCodeRepository.find_same_family_codes(
+        prefix=prefix,
+        exclude_code=code,
+        game=game,
+        status=CodeStatus.OK,
     )
     return len(existing_codes) > 0
 
 
 async def verify_code_status(  # ruff: ignore[too-many-return-statements]
-    cookies: str, code: str, game: genshin.Game
+    cookies: str | None, code: str, game: Game
 ) -> tuple[CodeStatus, bool]:
+    if not supports_web_verification(game):
+        logger.info(f"Game {game.value!r} does not support web verification; marking code as OK.")
+        return CodeStatus.OK, False
+
+    if not cookies:
+        logger.info(f"No cookies available for {game.value!r}; assuming code is valid.")
+        return CodeStatus.OK, False
+
+    gpy_game = GAME_TO_GENSHIN_GAME[game]
     game_uids = await get_game_uids()
-    if game not in game_uids:
-        # Assume code is valid for games not in GAME_UIDS
-        logger.info(f"Game {game} does not have a UID, assuming code is valid.")
+    uid = game_uids.get(game.value)
+    if uid is None:
+        logger.info(f"Game {game.value!r} does not have a UID configured; assuming code is valid.")
         return CodeStatus.OK, False
 
     client = genshin.Client(cookies)
 
     try:
-        await client.redeem_code(code, game=game, uid=game_uids[game])
+        await client.redeem_code(code, game=gpy_game, uid=uid)
     except genshin.RedemptionClaimed:
-        exists = await same_family_code_exists(code, Game(game.value))
+        exists = await same_family_code_exists(code, game)
         if exists:
             return CodeStatus.NOT_OK, True
         return CodeStatus.OK, True
@@ -54,8 +81,8 @@ async def verify_code_status(  # ruff: ignore[too-many-return-statements]
         dict_cookies.update(new_cookies)
 
         str_cookies = "; ".join(f"{key}={value}" for key, value in dict_cookies.items())
-        await set_cookies(Game.genshin, str_cookies)
-        logger.info("Updated cookies")
+        await set_cookies(game, str_cookies)
+        logger.info(f"Updated cookies for {game.value!r}")
 
         return await verify_code_status(str_cookies, code, game)
     except genshin.GenshinException as e:
@@ -63,7 +90,7 @@ async def verify_code_status(  # ruff: ignore[too-many-return-statements]
             return CodeStatus.NOT_OK, True
         raise
     else:
-        exists = await same_family_code_exists(code, Game(game.value))
+        exists = await same_family_code_exists(code, game)
         if exists:
             return CodeStatus.NOT_OK, True
         return CodeStatus.OK, True

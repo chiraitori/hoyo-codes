@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-import io
 import tomllib
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import aiofiles
 import aiohttp
-import genshin
 import orjson
 
 from api.config import settings
-
-if TYPE_CHECKING:
-    from prisma.enums import Game
+from api.database import Game
 
 
 async def get_cookies(game: Game) -> str | None:
@@ -22,17 +18,23 @@ async def get_cookies(game: Game) -> str | None:
     except FileNotFoundError:
         return None
 
-    return data.get(str(game))
+    return data.get(game.value) or data.get(Game.genshin.value)
 
 
 async def set_cookies(game: Game, cookies: str) -> None:
-    async with aiofiles.open("cookies.json", "w", encoding="utf-8") as f:
-        try:
-            data = orjson.loads(await f.read())
-        except io.UnsupportedOperation:
-            data = {}
-        data[str(game)] = cookies
-        await f.write(orjson.dumps(data).decode("utf-8"))
+    cookies_path = Path("cookies.json")
+    data: dict[str, str] = {}
+    try:
+        async with aiofiles.open(cookies_path, encoding="utf-8") as f:
+            raw = await f.read()
+            if raw.strip():
+                data = orjson.loads(raw)
+    except FileNotFoundError:
+        data = {}
+
+    data[game.value] = cookies
+    async with aiofiles.open(cookies_path, "w", encoding="utf-8") as f:
+        await f.write(orjson.dumps(data, option=orjson.OPT_INDENT_2).decode("utf-8"))
 
 
 async def get_game_uids() -> dict[str, int]:
@@ -53,7 +55,7 @@ async def get_project_version() -> str:
         return "unknown"
 
     try:
-        return data["project"]["version"]
+        return str(data["project"]["version"])
     except KeyError:
         return "unknown"
 
@@ -73,25 +75,32 @@ async def send_alert(message: str) -> bool:
     return await send_discord_webhook(message, url=settings.alert_webhook)
 
 
-async def send_new_codes(codes: list[str], *, game: genshin.Game) -> bool:
+async def send_new_codes(codes: list[str], *, game: Game) -> bool:
     if not codes:
         return False
 
-    webhook_url = None
-    redeem_url = None
+    webhook_url: str | None = None
+    redeem_url: str | None = None
 
-    if game is genshin.Game.GENSHIN:
+    if game is Game.genshin:
         webhook_url = settings.gi_new_code_webhook
         redeem_url = "https://genshin.hoyoverse.com/en/gift?code={code}"
-    elif game is genshin.Game.STARRAIL:
+    elif game is Game.hkrpg:
         webhook_url = settings.hsr_new_code_webhook
         redeem_url = "https://hsr.hoyoverse.com/gift?code={code}"
-    elif game is genshin.Game.ZZZ:
+    elif game is Game.nap:
         webhook_url = settings.zzz_new_code_webhook
         redeem_url = "https://zenless.hoyoverse.com/redemption?code={code}"
+    elif game is Game.hyg:
+        webhook_url = settings.hyg_new_code_webhook
 
-    if webhook_url is None or redeem_url is None:
+    if webhook_url is None:
         return False
 
-    message = "\n".join(f"* [{code}]({redeem_url.format(code=code)})" for code in codes)
+    if redeem_url is not None:
+        message = "\n".join(f"* [{code}]({redeem_url.format(code=code)})" for code in codes)
+    else:
+        message = "\n".join(
+            f"* `{code}` (In-game: Settings → Account → Redemption Code)" for code in codes
+        )
     return await send_discord_webhook(message, url=webhook_url)

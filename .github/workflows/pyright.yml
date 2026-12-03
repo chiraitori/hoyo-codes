@@ -30,10 +30,8 @@ jobs:
       - name: Install Project
         run: uv sync --frozen --no-dev
 
-      - name: Generate Prisma client
-        run: |
-          uv run prisma generate
-          echo "$PWD/.venv/bin" >> $GITHUB_PATH
+      - name: Add venv to PATH
+        run: echo "$PWD/.venv/bin" >> $GITHUB_PATH
 
       - name: Run Pyright
         uses: jakebailey/pyright-action@v3

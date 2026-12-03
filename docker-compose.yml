@@ -1,26 +1,25 @@
 services:
   db:
-    image: postgres:18-alpine
+    image: mongo:8
     restart: unless-stopped
-    environment:
-      POSTGRES_USER: hoyo
-      POSTGRES_PASSWORD: postgres_password
-      POSTGRES_DB: hoyo_codes
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mongo_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hoyo -d hoyo_codes"]
-      interval: 5s
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
 
   api:
-    image: ghcr.io/seriaati/hoyo-codes:latest
+    build: .
+    image: ghcr.io/chiraitori/hoyo-codes:latest
     restart: unless-stopped
     ports:
       - "1078:1078"
     environment:
-      DATABASE_URL: postgresql://hoyo:postgres_password@db:5432/hoyo_codes
+      MONGODB_URI: mongodb://db:27017/hoyo_codes
+      MONGODB_DB_NAME: hoyo_codes
       API_TOKEN: my_api_token
       HOST: 0.0.0.0
       PORT: 1078
@@ -39,5 +38,5 @@ services:
       start_period: 10s
 
 volumes:
-  postgres_data:
+  mongo_data:
   app_logs:
