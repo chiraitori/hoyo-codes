@@ -28,7 +28,7 @@ jobs:
         uses: astral-sh/setup-uv@v10.3.3
 
       - name: Install Project
-        run: uv sync --frozen --no-dev
+        run: uv sync --frozen
 
       - name: Add venv to PATH
         run: echo "$PWD/.venv/bin" >> $GITHUB_PATH
