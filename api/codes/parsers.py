@@ -290,3 +290,92 @@ def parse_hoyolab(data: dict[str, Any]) -> list[tuple[str, str]]:
                 codes.append((code, ""))
 
     return codes
+
+
+def _clean_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _is_valid_code_token(code: str) -> bool:
+    return bool(re.fullmatch(r"[A-Z0-9]{4,32}", code))
+
+
+def parse_pcgamer(content: str) -> list[tuple[str, str]]:
+    codes: list[tuple[str, str]] = []
+    soup = BeautifulSoup(content, "lxml")
+
+    for table in soup.find_all("table"):
+        prev_heading = table.find_previous(["h2", "h3"])
+        if prev_heading is not None and "expired" in prev_heading.get_text(" ", strip=True).lower():
+            continue
+
+        header_cells = [th.get_text(" ", strip=True).lower() for th in table.find_all("th")]
+        if not any("code" in cell for cell in header_cells):
+            continue
+
+        tbody = table.find("tbody") or table
+        for tr in tbody.find_all("tr"):
+            tds = tr.find_all("td")
+            if len(tds) < 2:
+                continue
+            code = sanitize_code(tds[0].get_text(" ", strip=True))
+            if not _is_valid_code_token(code):
+                continue
+            rewards = _clean_text(tds[1].get_text(" ", strip=True))
+            codes.append((code, rewards))
+
+        if codes:
+            break
+
+    return codes
+
+
+def parse_game8(content: str) -> list[tuple[str, str]]:
+    codes: list[tuple[str, str]] = []
+    soup = BeautifulSoup(content, "lxml")
+
+    target_table = None
+    for heading in soup.find_all(["h2", "h3"]):
+        title = heading.get_text(" ", strip=True).lower()
+        if "active" in title and "code" in title and "expired" not in title:
+            candidate = heading.find_next("table")
+            if candidate is not None:
+                target_table = candidate
+                break
+
+    if target_table is None:
+        for table in soup.find_all("table"):
+            if table.find("input", class_="a-clipboard__textInput") is not None:
+                target_table = table
+                break
+
+    if target_table is None:
+        return codes
+
+    for tr in target_table.find_all("tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 2:
+            continue
+
+        clipboard_input = tds[0].find("input", class_="a-clipboard__textInput")
+        raw_code = (
+            str(clipboard_input.get("value", ""))
+            if clipboard_input is not None
+            else tds[0].get_text(" ", strip=True)
+        )
+        code = sanitize_code(raw_code)
+        if not _is_valid_code_token(code):
+            continue
+
+        reward_blocks = tds[1].find_all("div", class_="align")
+        if reward_blocks:
+            rewards = ", ".join(
+                _clean_text(block.get_text(" ", strip=True))
+                for block in reward_blocks
+                if _clean_text(block.get_text(" ", strip=True))
+            )
+        else:
+            rewards = _clean_text(tds[1].get_text(" ", strip=True))
+        codes.append((code, rewards))
+
+    return codes

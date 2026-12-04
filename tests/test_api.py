@@ -11,7 +11,7 @@ from pymongo import ASCENDING, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from api.app import app
-from api.codes.parsers import parse_hoyolab
+from api.codes.parsers import parse_game8, parse_hoyolab, parse_pcgamer
 from api.codes.sources import CODE_URLS, CodeSource
 from api.codes.status_verifier import supports_web_verification, verify_code_status
 from api.codes.task import check_codes, save_codes
@@ -345,3 +345,42 @@ async def test_fastapi_endpoints_with_mongodb_and_hyg(
         empty_resp = await client.get("/codes", params={"game": "hyg"})
         assert empty_resp.status_code == 200
         assert empty_resp.json() == {"codes": [], "game": "hyg"}
+
+
+def test_parse_pcgamer_and_game8_for_petit_planet() -> None:
+    assert CodeSource.PCGAMER in CODE_URLS[Game.hyg]
+    assert CodeSource.GAME8 in CODE_URLS[Game.hyg]
+
+    pcgamer_html = """
+    <h2>Active Petit Planet codes</h2>
+    <table>
+      <thead><tr><th><p>Code</p></th><th><p>Reward</p></th></tr></thead>
+      <tbody>
+        <tr><td><p>PTPL1204 </p></td><td><p>10 Curio Sea Whistle</p></td></tr>
+        <tr><td><p>CUPTPL1204</p></td><td><p>100 Dough, 1 Quartz, 10 Stone</p></td></tr>
+      </tbody>
+    </table>
+    <h2>Expired codes</h2>
+    <table>
+      <thead><tr><th>Code</th><th>Reward</th></tr></thead>
+      <tbody><tr><td>OLDEXPIRED</td><td>50 Dough</td></tr></tbody>
+    </table>
+    """
+    assert parse_pcgamer(pcgamer_html) == [
+        ("PTPL1204", "10 Curio Sea Whistle"),
+        ("CUPTPL1204", "100 Dough, 1 Quartz, 10 Stone"),
+    ]
+
+    game8_html = """
+    <h3>All Active Redeem Codes</h3>
+    <table class="a-table">
+      <tr><th>Redeem Codes</th><th>Rewards</th></tr>
+      <tr>
+        <td><input class="a-clipboard__textInput" value="CUPTPL1204" readonly></td>
+        <td><div class="align">Quartz x1</div><div class="align">Stone x10</div><div class="align">Dough x100</div></td>
+      </tr>
+    </table>
+    """
+    assert parse_game8(game8_html) == [
+        ("CUPTPL1204", "Quartz x1, Stone x10, Dough x100"),
+    ]

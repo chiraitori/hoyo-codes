@@ -93,6 +93,7 @@ async def send_new_codes(codes: list[str], *, game: Game) -> bool:
         redeem_url = "https://zenless.hoyoverse.com/redemption?code={code}"
     elif game is Game.hyg:
         webhook_url = settings.hyg_new_code_webhook
+        redeem_url = "https://planet.hoyoverse.com/en-us/redeem?code={code}"
 
     if webhook_url is None:
         return False

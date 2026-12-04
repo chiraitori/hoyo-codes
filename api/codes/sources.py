@@ -19,6 +19,8 @@ class CodeSource(StrEnum):
     GI_FANDOM = "gi_fandom"
     ZZZ_FANDOM = "zzz_fandom"
     HOYOLAB = "hoyolab"
+    PCGAMER = "pcgamer"
+    GAME8 = "game8"
 
 
 CODE_URLS: Final[Mapping[Game, dict[CodeSource, str]]] = {
@@ -42,6 +44,8 @@ CODE_URLS: Final[Mapping[Game, dict[CodeSource, str]]] = {
         CodeSource.HOYOLAB: "https://bbs-api-os.hoyolab.com/community/painter/wapi/circle/channel/guide/material?game_id=8",
     },
     Game.hyg: {
+        CodeSource.PCGAMER: "https://www.pcgamer.com/games/life-sim/petit-planet-codes/",
+        CodeSource.GAME8: "https://game8.co/games/Petit-Planet/archives/636577",
         CodeSource.HOYOLAB: "https://bbs-api-os.hoyolab.com/community/painter/wapi/circle/channel/guide/material?game_id=10",
     },
 }

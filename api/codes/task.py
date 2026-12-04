@@ -29,7 +29,7 @@ async def fetch_content(session: aiohttp.ClientSession, url: str) -> str:
 async def save_codes(codes: list[tuple[str, str]], game: Game) -> list[str]:
     new_codes: list[str] = []
     needs_web_verify = supports_web_verification(game)
-    cookies = await get_cookies(game) if needs_web_verify else None
+    cookies = await get_cookies(game) if (needs_web_verify or game is Game.hyg) else None
 
     if needs_web_verify and cookies is None:
         logger.warning(f"No cookies found for {game.value!r}, skipping code verification")
@@ -94,6 +94,10 @@ async def fetch_codes_task(  # ruff: ignore[too-many-branches]
                 codes = parsers.parse_zzz_fandom(orjson.loads(content))
             case CodeSource.HOYOLAB:
                 codes = parsers.parse_hoyolab(orjson.loads(content))
+            case CodeSource.PCGAMER:
+                codes = parsers.parse_pcgamer(content)
+            case CodeSource.GAME8:
+                codes = parsers.parse_game8(content)
             case _:
                 logger.error(f"Unknown code source {source!r}")
 
@@ -135,7 +139,12 @@ async def fetch_codes() -> dict[Game, list[tuple[str, str]]]:
 
                 game_codes.extend(codes)
 
-            result[game] = list(set(game_codes))
+            deduped: dict[str, str] = {}
+            for code, rewards in game_codes:
+                existing_rewards = deduped.get(code, "")
+                if code not in deduped or (not existing_rewards and rewards):
+                    deduped[code] = rewards
+            result[game] = list(deduped.items())
 
     return result
 
