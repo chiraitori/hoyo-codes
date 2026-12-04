@@ -68,6 +68,8 @@ def parse_prydwen(content: str) -> list[tuple[str, str]]:
     soup = BeautifulSoup(content, "lxml")
     # find div with class "codes"
     div = soup.find("div", class_="codes")
+    if div is None:
+        return codes
     divs = div.find_all("div")
 
     for div in divs:
