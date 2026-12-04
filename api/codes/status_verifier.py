@@ -165,7 +165,15 @@ async def verify_code_status(  # ruff: ignore[too-many-return-statements,too-man
     except genshin.RedemptionException:
         return CodeStatus.NOT_OK, True
     except genshin.InvalidCookies:
-        new_cookies = await genshin.fetch_cookie_with_stoken_v2(cookies, token_types=[2, 4])
+        try:
+            new_cookies = await genshin.fetch_cookie_with_stoken_v2(cookies, token_types=[2, 4])
+        except genshin.GenshinException as refresh_err:
+            logger.warning(
+                f"Cookies for {game.value!r} lack valid cookie_token/stoken_v2 ({refresh_err}); "
+                "assuming code is valid without web redemption."
+            )
+            return CodeStatus.OK, False
+
         dict_cookies = genshin.parse_cookie(cookies)
         dict_cookies.update(new_cookies)
 

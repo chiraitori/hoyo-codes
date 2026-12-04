@@ -159,8 +159,11 @@ async def update_codes() -> None:
         logger.info("Fetching codes")
         game_codes = await fetch_codes()
         for game, codes in game_codes.items():
-            new_codes = await save_codes(codes, game)
-            await send_new_codes(new_codes, game=game)
+            try:
+                new_codes = await save_codes(codes, game)
+                await send_new_codes(new_codes, game=game)
+            except Exception:
+                logger.exception(f"Failed to save or notify codes for {game.value!r}")
     finally:
         if opened_connection:
             await Database.disconnect()
